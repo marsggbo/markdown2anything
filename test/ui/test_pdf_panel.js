@@ -132,6 +132,33 @@ function findTestChromium() {
   const resText = await page.textContent('#pdf-result');
   assert.ok(resText.includes('🌙 深夜极客') && resText.includes('custom.pdf'), '应显示导出成功及主题名称');
 
+  // 验证「⋮ 更多 → ⚙️ 设置」中的浏览器与依赖路径设置项
+  await page.evaluate(() => {
+    window.postMessage({
+      type: 'config',
+      browserInstallDir: '',
+      browserPath: '',
+      recommendedInstallDir: '/ssd3/hexin24/.cache/markdown2anything',
+      recommendedFreeSpace: '可用空间约 91.0 GB',
+      detectedExecutable: '/ssd3/hexin24/.cache/ms-playwright/chromium-1217/chrome-linux64/chrome',
+    }, '*');
+  });
+  await page.click('#btn-dd-more');
+  await page.click('#btn-settings');
+  await page.waitForTimeout(150);
+  const settingsOpen = await page.evaluate(() => document.getElementById('settings-panel').classList.contains('open'));
+  assert.ok(settingsOpen, '点击「更多 → 设置」应打开 #settings-panel');
+  const defaultHint = await page.textContent('#setting-browser-default-hint');
+  assert.ok(defaultHint.includes('/ssd3/hexin24/.cache/markdown2anything'), '设置面板应展示推荐 $HOME/.cache 路径');
+  const statusTxt = await page.textContent('#setting-browser-status');
+  assert.ok(statusTxt.includes('/ssd3/hexin24/.cache/ms-playwright'), '设置面板应显示已检测到的浏览器路径');
+
+  await page.fill('#setting-browser-install-dir', '/ssd3/hexin24/.cache/custom-m2a');
+  await page.click('#btn-setting-save-browser');
+  const saveBrowserMsg = await page.evaluate(() => window.__posted.filter(m => m.type === 'saveBrowserSettings').pop());
+  assert.ok(saveBrowserMsg, '点击保存路径应发送 saveBrowserSettings 消息');
+  assert.strictEqual(saveBrowserMsg.browserInstallDir, '/ssd3/hexin24/.cache/custom-m2a');
+
   assert.strictEqual(errors.length, 0, '页面不应有任何 JS 报错: ' + errors.join(' | '));
   console.log('✓ Webview PDF 面板交互、主题切换联动、参数透传全部正常');
 

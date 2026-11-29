@@ -2,7 +2,7 @@
   "name": "markdown2anything",
   "displayName": "Markdown2Anything — 微信/知乎/博客园多平台同步",
   "description": "Markdown 多平台同步：公众号草稿、知乎官方发布、博客园草稿与发布，图片自动上传并保留原位，预览确认后提交。支持主题一致 PDF/PPT/Word/HTML 导出、小红书/Twitter、LaTeX 公式与实时预览。",
-  "version": "5.0.3",
+  "version": "5.0.4",
   "publisher": "marsggbo",
   "license": "MIT",
   "icon": "icon.png",
@@ -50,6 +50,7 @@
     "onCommand:markdown2anything.preview",
     "onCommand:markdown2anything.convert",
     "onCommand:markdown2anything.exportPdf",
+    "onCommand:markdown2anything.setupBrowser",
     "onCommand:markdown2anything.syncPublish",
     "onCommand:markdown2anything.syncWechat",
     "onCommand:markdown2anything.syncZhihu",
@@ -98,6 +99,12 @@
         "title": "导出 PDF 文件（跟随当前预览主题）",
         "category": "markdown2anything",
         "icon": "$(file-pdf)"
+      },
+      {
+        "command": "markdown2anything.setupBrowser",
+        "title": "安装 / 配置浏览器与运行依赖（免 root）",
+        "category": "markdown2anything",
+        "icon": "$(tools)"
       }
     ],
     "menus": {
@@ -167,7 +174,12 @@
         "markdown2anything.browserPath": {
           "type": "string",
           "default": "",
-          "description": "Chrome / Chromium 可执行文件路径。云端或非标准安装目录时可填写，例如 Playwright 的 chrome-linux64/chrome。留空则自动查找。"
+          "description": "Chrome / Chromium 可执行文件路径（或所在目录）。云端或非标准安装目录时可填写，例如 Playwright 的 chrome-linux64/chrome。留空则自动查找。"
+        },
+        "markdown2anything.browserInstallDir": {
+          "type": "string",
+          "default": "",
+          "description": "浏览器与 Linux 运行依赖库的免 root 自动安装根目录（内含 ms-playwright 与 chrome-libs）。留空则默认使用当前用户的推荐缓存目录（如 ~/.cache/markdown2anything）；在共享服务器或系统盘较小时可指定个人数据盘目录。"
         },
         "markdown2anything.appid": {
           "type": "string",

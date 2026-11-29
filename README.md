@@ -30,10 +30,10 @@
 ext install marsggbo.markdown2anything
 ```
 
-从 [GitHub Releases](https://github.com/marsggbo/markdown2anything/releases) 下载 5.0.3 安装包，通过扩展面板的「从 VSIX 安装…」选择，或在安装包目录运行：
+从 [GitHub Releases](https://github.com/marsggbo/markdown2anything/releases) 下载 5.0.4 安装包，通过扩展面板的「从 VSIX 安装…」选择，或在安装包目录运行：
 
 ```bash
-code --install-extension ./markdown2anything-5.0.3.vsix
+code --install-extension ./markdown2anything-5.0.4.vsix
 ```
 
 **2. 打开预览**
@@ -184,6 +184,14 @@ AI 把长文拆成串推 thread，每条控制在 280 字内，配图自动按�
 | HTML | 内置 | 带内联样式，保存到 md 同目录 |
 
 在预览面板右上角点击 **「💾 导出」→「📕 PDF」**，或在 `.md` 文件右键 / 命令面板运行 `markdown2anything: 导出 PDF 文件（跟随当前预览主题）` 即可一键生成同名 `.pdf`。依赖首次使用时自动下载到缓存目录，不污染项目目录。
+
+### ☁️ 云端 / Remote-SSH 免 Root 自动安装
+
+在无 `root` / `sudo` 权限的 Linux 云服务器或容器环境中（支持 Ubuntu / Debian 及 Rocky / RHEL / CentOS / Fedora 等主流发行版）：
+
+- 当使用 **PDF 导出、封面生成、小红书截图、公式/SVG 转图** 等依赖浏览器的功能且环境缺失组件时，插件会自动弹出 **「是否需要自动安装？」** 提示。
+- 支持选择 **系统推荐目录**（默认使用个人 `$HOME/.cache/markdown2anything`；共享服务器环境下自动识别个人目录并避开公共 `/root`）或 **手动指定自定义目录**，自动完成 Chromium 浏览器与全部 Linux `.so` 运行依赖库的免 root 下载与配置。
+- 可直接在预览窗口点击 **「⋮ 更多」→「⚙️ 设置」** 可视化查看当前浏览器状态、手动修改或浏览选择安装目录、一键检测/修复依赖；也可通过命令面板 `markdown2anything: 安装 / 配置浏览器与运行依赖（免 root）` 或设置项 `markdown2anything.browserInstallDir` 配置。
 
 ---
 

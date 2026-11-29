@@ -1365,6 +1365,22 @@
           <button class="btn btn-secondary" id="btn-settings-open-style" style="width:100%;margin-top:8px;">打开「自定义样式」面板</button>
         </div>
 
+        <div class="section-block">
+          <div class="section-block-title">🌐 浏览器与依赖路径（免 root）</div>
+          <p class="hint" style="margin-top:2px;color:#999;">用于 PDF 导出、封面生成、小红书截图。默认使用个人 <code>$HOME/.cache/markdown2anything</code>。</p>
+          <div id="setting-browser-status" style="margin-top:8px;padding:7px 9px;background:#1a1f26;border:1px solid #333b46;border-radius:6px;font-size:11.5px;color:#bbb;word-break:break-all;line-height:1.5;">检测中…</div>
+          <label style="margin-top:10px;">依赖自动安装目录</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="text" id="setting-browser-install-dir" placeholder="留空默认使用 $HOME/.cache/markdown2anything" style="flex:1;box-sizing:border-box;">
+          </div>
+          <p class="hint" id="setting-browser-default-hint" style="margin-top:4px;color:#888;word-break:break-all;">留空默认目录：$HOME/.cache/markdown2anything</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+            <button class="btn btn-primary" id="btn-setting-save-browser" type="button" style="flex:1;">💾 保存路径</button>
+            <button class="btn btn-secondary" id="btn-setting-reset-browser" type="button" style="padding:5px 10px;">↺ 默认</button>
+          </div>
+          <p class="hint" id="setting-browser-progress" style="margin-top:8px;color:#4ea1ff;white-space:pre-wrap;word-break:break-all;display:none;"></p>
+        </div>
+
       </div>
     </div>
 
@@ -3715,6 +3731,44 @@
     });
     applyContentWidth(savedWidth, false);
 
+    // ─── 浏览器与依赖路径设置（更多 → 设置）───
+    const browserInstallInput = document.getElementById('setting-browser-install-dir');
+    const browserStatusEl     = document.getElementById('setting-browser-status');
+    const browserDefaultHint  = document.getElementById('setting-browser-default-hint');
+    const browserProgressEl   = document.getElementById('setting-browser-progress');
+    const btnSaveBrowser      = document.getElementById('btn-setting-save-browser');
+    const btnResetBrowser     = document.getElementById('btn-setting-reset-browser');
+
+    function renderBrowserSettingsState(payload) {
+      if (!payload) return;
+      if (browserInstallInput && payload.browserInstallDir !== undefined) {
+        browserInstallInput.value = payload.browserInstallDir || '';
+      }
+      if (payload.recommendedInstallDir) {
+        if (browserInstallInput) browserInstallInput.placeholder = '留空默认：' + payload.recommendedInstallDir;
+        if (browserDefaultHint) browserDefaultHint.textContent = '推荐默认目录：' + payload.recommendedInstallDir;
+      }
+      if (browserStatusEl) {
+        if (payload.detectedExecutable) {
+          browserStatusEl.style.color = '#6ee7b7';
+          browserStatusEl.textContent = '✅ 已检测到可用浏览器：' + payload.detectedExecutable;
+        } else {
+          browserStatusEl.style.color = '#fbbf24';
+          browserStatusEl.textContent = '⚠️ 尚未检测到可用浏览器，首次导出将自动下载';
+        }
+      }
+    }
+    if (btnSaveBrowser) btnSaveBrowser.addEventListener('click', () => {
+      vscode.postMessage({
+        type: 'saveBrowserSettings',
+        browserInstallDir: browserInstallInput ? browserInstallInput.value.trim() : '',
+      });
+    });
+    if (btnResetBrowser) btnResetBrowser.addEventListener('click', () => {
+      if (browserInstallInput) browserInstallInput.value = '';
+      vscode.postMessage({ type: 'saveBrowserSettings', browserInstallDir: '' });
+    });
+
     // ───（表格展开设置联动见 applyTableMode 定义处）───
 
     // 应用自定义 CSS
@@ -4038,6 +4092,19 @@
               if (!st || !st.contentWidth) applyContentWidth(msg.previewContentWidth, false);
             } catch (_) {}
           }
+          if (typeof renderBrowserSettingsState === 'function') {
+            renderBrowserSettingsState(msg);
+          }
+          break;
+        }
+        case 'browserSettingsResult': {
+          if (typeof renderBrowserSettingsState === 'function') renderBrowserSettingsState(msg);
+          if (browserProgressEl && msg.message) {
+            browserProgressEl.style.display = 'block';
+            browserProgressEl.style.color = msg.ok ? '#6ee7b7' : '#f87171';
+            browserProgressEl.textContent = msg.message;
+          }
+          if (msg.message) showToast(msg.message, msg.ok ? 'success' : 'error');
           break;
         }
         case 'configSaved': {

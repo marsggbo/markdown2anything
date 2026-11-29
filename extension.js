@@ -66,10 +66,19 @@ function activate(context) {
     vscode.commands.registerCommand('markdown2anything.preview', handlePreview),
     vscode.commands.registerCommand('markdown2anything.convert', handleConvert),
     vscode.commands.registerCommand('markdown2anything.exportPdf', handleExportPdfCommand),
+    vscode.commands.registerCommand('markdown2anything.setupBrowser', handleSetupBrowserCommand),
     vscode.commands.registerCommand('markdown2anything.syncPublish', uri => publishingHost.open(uri)),
     vscode.commands.registerCommand('markdown2anything.syncWechat', uri => publishingHost.open(uri, { platform: 'wechat' })),
     vscode.commands.registerCommand('markdown2anything.syncZhihu', uri => publishingHost.open(uri, { platform: 'zhihu' })),
     vscode.commands.registerCommand('markdown2anything.syncCnblogs', uri => publishingHost.open(uri, { platform: 'cnblogs' })),
+
+    ...(typeof vscode.workspace.onDidChangeConfiguration === 'function'
+      ? [vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('markdown2anything.browserInstallDir') || e.affectsConfiguration('markdown2anything.browserPath')) {
+          syncNodeExecEnv();
+        }
+      })]
+      : []),
 
     // 文档变更时更新预览（500ms 防抖）
     vscode.workspace.onDidChangeTextDocument((e) => {
@@ -227,20 +236,31 @@ async function handleConvert(uri, customOutputPath) {
     }
 
     // 输出路径优先级：webview 传入的自定义路径 > 配置项 > 默认同目录
+    const base = path.basename(mdPath, path.extname(mdPath));
+    const mdDir = path.dirname(mdPath);
+    const rawCustom = String(customOutputPath || '').trim();
     let outputPath;
-    if (customOutputPath && path.isAbsolute(customOutputPath)) {
-      outputPath = customOutputPath;
-    } else if (customOutputPath) {
-      outputPath = path.join(path.dirname(mdPath), customOutputPath);
+    if (rawCustom) {
+      const expanded = expandUserPath(rawCustom);
+      let resolved = path.isAbsolute(rawCustom) || rawCustom.startsWith('~')
+        ? expanded
+        : path.join(mdDir, rawCustom);
+      if (rawCustom.endsWith('/') || rawCustom.endsWith('\\') || (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory())) {
+        resolved = path.join(resolved, `${base}.html`);
+      } else if (!/\.html?$/i.test(resolved)) {
+        resolved += '.html';
+      }
+      outputPath = resolved;
     } else {
-      const savedDir = cfg.get('outputPath', '');
-      const base = path.basename(mdPath, path.extname(mdPath));
+      const savedDir = String(cfg.get('outputPath', '') || '').trim();
       if (savedDir) {
-        const dir = path.isAbsolute(savedDir) ? savedDir : path.join(path.dirname(mdPath), savedDir);
+        const dir = path.isAbsolute(savedDir) || savedDir.startsWith('~')
+          ? expandUserPath(savedDir)
+          : path.join(mdDir, savedDir);
         outputPath = path.join(dir, `${base}.html`);
       } else {
         // 默认：与 md 文件同目录，同名
-        outputPath = path.join(path.dirname(mdPath), `${base}.html`);
+        outputPath = path.join(mdDir, `${base}.html`);
       }
     }
 
@@ -296,26 +316,114 @@ function updatePreview(panel, mdPath) {
 //  处理 webview → extension 消息
 // ─────────────────────────────────────────────
 
-const { findChromium, launchOptions, missingBrowserMessage, browserErrorMessage } = require('./lib/browser');
-const { missingLibraries, installUserLibraries } = require('./lib/browser-setup');
+const {
+  expandUserPath,
+  canWritePath,
+  getRecommendedInstallInfo,
+  findChromium,
+  launchOptions,
+  browserEnv,
+  missingBrowserMessage,
+  browserErrorMessage,
+  isBrowserInstallError,
+} = require('./lib/browser');
+const {
+  missingLibraries,
+  installUserLibraries,
+  installAndVerifyBrowserAt,
+  ensureBrowserInteractive,
+} = require('./lib/browser-setup');
+
+function getGlobalStorageFsPath() {
+  return (extContext && extContext.globalStorageUri) ? extContext.globalStorageUri.fsPath : '';
+}
+
+function syncNodeExecEnv() {
+  const next = typeof browserEnv === 'function'
+    ? browserEnv(process.env, { asNode: true, globalStoragePath: getGlobalStorageFsPath() })
+    : Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' });
+  for (const k of Object.keys(NODE_EXEC_ENV)) {
+    if (!(k in next)) delete NODE_EXEC_ENV[k];
+  }
+  Object.assign(NODE_EXEC_ENV, next);
+  return NODE_EXEC_ENV;
+}
+syncNodeExecEnv();
+
+function getBrowserSettingsPayload() {
+  const cfg = vscode.workspace.getConfiguration('markdown2anything');
+  const storagePath = getGlobalStorageFsPath();
+  const rec = typeof getRecommendedInstallInfo === 'function'
+    ? getRecommendedInstallInfo(storagePath)
+    : { dir: '', reason: '', freeSpace: '' };
+  const detectedExecutable = typeof findChromium === 'function'
+    ? (findChromium({ globalStoragePath: storagePath }) || '')
+    : '';
+  return {
+    browserInstallDir: cfg.get('browserInstallDir', ''),
+    browserPath: cfg.get('browserPath', ''),
+    recommendedInstallDir: rec.dir || '',
+    recommendedReason: rec.reason || '',
+    recommendedFreeSpace: rec.freeSpace || '',
+    detectedExecutable,
+  };
+}
+
+async function getBrowserSettingsPayloadAsync() {
+  const base = getBrowserSettingsPayload();
+  if (process.platform === 'linux' && base.detectedExecutable && typeof missingLibraries === 'function') {
+    try {
+      base.missingLibs = await missingLibraries(base.detectedExecutable, {
+        installRoot: base.browserInstallDir || '',
+        globalStoragePath: getGlobalStorageFsPath(),
+      });
+    } catch (_) {
+      base.missingLibs = [];
+    }
+  } else {
+    base.missingLibs = [];
+  }
+  return base;
+}
+
 function findCoverChromium() {
   return findChromium() || null;
 }
 
-async function ensureBrowserRuntime(panel, executablePath, progressType = 'coverProgress') {
-  const missing = await missingLibraries(executablePath);
-  if (!missing.length) return;
-  const choice = await vscode.window.showInformationMessage(
-    `浏览器缺少 ${missing.slice(0, 3).join('、')} 等系统库。是否下载到你的用户目录？不需要 sudo，约几十 MB。`,
-    { modal: true }, '自动安装'
-  );
-  if (choice !== '自动安装') throw new Error('已取消安装浏览器依赖');
-  panel.webview.postMessage({ type: progressType, message: '正在下载浏览器依赖…' });
-  const result = await installUserLibraries(message => {
-    panel.webview.postMessage({ type: progressType, message });
+async function ensureBrowserForFeature(featureName, panel = null, progressType = '', onProgress = null, extra = {}) {
+  const ready = await ensureBrowserInteractive({
+    vscode,
+    extensionRoot: extContext ? extContext.extensionUri.fsPath : __dirname,
+    globalStoragePath: (extContext && extContext.globalStorageUri) ? extContext.globalStorageUri.fsPath : '',
+    featureName,
+    forcePrompt: !!extra.forcePrompt,
+    failureReason: extra.failureReason || '',
+    onProgress: (message) => {
+      if (panel && progressType) {
+        panel.webview.postMessage({ type: progressType, message });
+      }
+      if (typeof onProgress === 'function') onProgress(message);
+    },
   });
-  const stillMissing = await missingLibraries(executablePath);
-  if (stillMissing.length) throw new Error(`仍缺少系统库：${stillMissing.join('、')}。已安装 ${result.installed} 个包，但云端仓库没有补齐全部依赖。`);
+  syncNodeExecEnv();
+  return ready;
+}
+
+async function handleSetupBrowserCommand() {
+  try {
+    const ready = await ensureBrowserForFeature('浏览器与运行依赖配置', null, '', null, { forcePrompt: true });
+    vscode.window.showInformationMessage(
+      `✅ 浏览器与运行依赖已就绪！安装目录：${ready.installRoot}（可执行文件：${ready.executablePath}）`
+    );
+  } catch (err) {
+    if (!/已取消/.test(err.message || '')) {
+      vscode.window.showErrorMessage(`浏览器与依赖安装失败：${err.message}`);
+    }
+  }
+}
+
+async function ensureBrowserRuntime(panel, executablePath, progressType = 'coverProgress') {
+  await ensureBrowserForFeature('浏览器渲染', panel, progressType);
 }
 
 /**
@@ -323,9 +431,10 @@ async function ensureBrowserRuntime(panel, executablePath, progressType = 'cover
  */
 function installChromium(panel, onProgress) {
   return new Promise((resolve) => {
+    syncNodeExecEnv();
     const { spawn } = require('child_process');
     const cliPath = path.join(
-      extContext.extensionUri.fsPath, 'node_modules', 'playwright-core', 'lib', 'cli', 'program.js'
+      extContext.extensionUri.fsPath, 'node_modules', 'playwright-core', 'cli.js'
     );
     const proc = spawn(process.execPath, [cliPath, 'install', 'chromium'], { env: NODE_EXEC_ENV });
     const emit = (d) => {
@@ -336,8 +445,8 @@ function installChromium(panel, onProgress) {
     };
     proc.stdout.on('data', emit);
     proc.stderr.on('data', emit);
-    proc.on('close', () => resolve());
-    proc.on('error', () => resolve()); // 即使失败也继续尝试
+    proc.on('close', () => { syncNodeExecEnv(); resolve(); });
+    proc.on('error', () => resolve());
   });
 }
 
@@ -384,6 +493,162 @@ async function handleWebviewMessage(msg, panel, mdPath) {
       const cfg = vscode.workspace.getConfiguration('markdown2anything');
       if (msg.key === 'contentWidth' && msg.value !== undefined && msg.value !== null) {
         await cfg.update('preview.contentWidth', Number(msg.value), vscode.ConfigurationTarget.Global);
+      }
+      break;
+    }
+
+    case 'saveBrowserSettings': {
+      try {
+        const storagePath = getGlobalStorageFsPath();
+        const rawInstallDir = String(msg.browserInstallDir || '').trim();
+        const rawExePath = String(msg.browserPath || '').trim();
+        let resolvedInstallDir = rawInstallDir ? expandUserPath(rawInstallDir, storagePath) : '';
+        let resolvedExePath = rawExePath ? expandUserPath(rawExePath, storagePath) : '';
+
+        // 若用户把浏览器可执行文件直接填进了「安装目录」框，自动智能归位到 browserPath
+        if (resolvedInstallDir && fs.existsSync(resolvedInstallDir) && fs.statSync(resolvedInstallDir).isFile()) {
+          if (!resolvedExePath) resolvedExePath = resolvedInstallDir;
+          resolvedInstallDir = '';
+        }
+
+        if (resolvedInstallDir && !canWritePath(resolvedInstallDir)) {
+          panel.webview.postMessage({
+            type: 'browserSettingsResult',
+            ok: false,
+            message: `当前用户对目录「${resolvedInstallDir}」无写入权限，请使用个人 $HOME/.cache 或可写目录`,
+            ...(await getBrowserSettingsPayloadAsync()),
+          });
+          break;
+        }
+        if (resolvedExePath && !fs.existsSync(resolvedExePath)) {
+          panel.webview.postMessage({
+            type: 'browserSettingsResult',
+            ok: false,
+            message: `指定的可执行文件或目录不存在：${resolvedExePath}`,
+            ...(await getBrowserSettingsPayloadAsync()),
+          });
+          break;
+        }
+
+        const cfg = vscode.workspace.getConfiguration('markdown2anything');
+        await cfg.update('browserInstallDir', resolvedInstallDir, vscode.ConfigurationTarget.Global);
+        await cfg.update('browserPath', resolvedExePath, vscode.ConfigurationTarget.Global);
+        if (resolvedInstallDir) process.env.M2A_BROWSER_INSTALL_DIR = resolvedInstallDir;
+        else delete process.env.M2A_BROWSER_INSTALL_DIR;
+        if (resolvedExePath) process.env.M2A_BROWSER = resolvedExePath;
+        else delete process.env.M2A_BROWSER;
+        syncNodeExecEnv();
+
+        const nextPayload = await getBrowserSettingsPayloadAsync();
+        const summaryMsg = resolvedInstallDir || resolvedExePath
+          ? `✅ 路径保存成功！当前生效：${resolvedInstallDir || resolvedExePath}`
+          : `✅ 已恢复默认路径：${nextPayload.recommendedInstallDir}`;
+        panel.webview.postMessage({
+          type: 'browserSettingsResult',
+          ok: true,
+          message: summaryMsg,
+          ...nextPayload,
+        });
+        vscode.window.showInformationMessage(summaryMsg);
+      } catch (err) {
+        panel.webview.postMessage({
+          type: 'browserSettingsResult',
+          ok: false,
+          message: `保存失败：${err.message}`,
+          ...(await getBrowserSettingsPayloadAsync()),
+        });
+      }
+      break;
+    }
+
+    case 'browseBrowserInstallDir': {
+      try {
+        const storagePath = getGlobalStorageFsPath();
+        const isExe = msg.target === 'browserPath';
+        const rec = getRecommendedInstallInfo(storagePath);
+        let seed = String(msg.currentValue || '').trim() ? expandUserPath(msg.currentValue, storagePath) : rec.dir;
+        while (seed && !fs.existsSync(seed)) {
+          const parent = path.dirname(seed);
+          if (parent === seed) break;
+          seed = parent;
+        }
+        const uris = await vscode.window.showOpenDialog({
+          canSelectFiles: isExe,
+          canSelectFolders: !isExe,
+          canSelectMany: false,
+          openLabel: isExe ? '选择此浏览器可执行文件' : '选择此安装目录',
+          title: isExe ? '选择 Chrome / Chromium 可执行文件' : '选择浏览器与依赖安装目录（免 root）',
+          ...(seed && fs.existsSync(seed) ? { defaultUri: vscode.Uri.file(seed) } : {}),
+        });
+        if (uris && uris.length) {
+          panel.webview.postMessage({
+            type: 'browserDirPicked',
+            target: isExe ? 'browserPath' : 'installDir',
+            path: uris[0].fsPath,
+          });
+        }
+      } catch (err) {
+        panel.webview.postMessage({
+          type: 'browserSettingsResult',
+          ok: false,
+          message: `打开文件选择器失败：${err.message}`,
+          ...getBrowserSettingsPayload(),
+        });
+      }
+      break;
+    }
+
+    case 'installBrowserFromSettings': {
+      try {
+        const storagePath = getGlobalStorageFsPath();
+        const rec = getRecommendedInstallInfo(storagePath);
+        const rawDir = String(msg.browserInstallDir || '').trim();
+        const targetDir = rawDir ? expandUserPath(rawDir, storagePath) : rec.dir;
+        if (!canWritePath(targetDir)) {
+          throw new Error(`当前用户对目录「${targetDir}」没有写入权限，请换用个人 $HOME/.cache 或可写目录`);
+        }
+
+        const cfg = vscode.workspace.getConfiguration('markdown2anything');
+        if (rawDir) {
+          await cfg.update('browserInstallDir', targetDir, vscode.ConfigurationTarget.Global);
+          process.env.M2A_BROWSER_INSTALL_DIR = targetDir;
+        } else {
+          await cfg.update('browserInstallDir', '', vscode.ConfigurationTarget.Global);
+          delete process.env.M2A_BROWSER_INSTALL_DIR;
+        }
+        syncNodeExecEnv();
+
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: 'Markdown2Anything：正在安装/校验浏览器与运行依赖',
+            cancellable: false,
+          },
+          async (progress) => installAndVerifyBrowserAt({
+            targetDir,
+            extensionRoot: extContext ? extContext.extensionUri.fsPath : __dirname,
+            globalStoragePath: storagePath,
+            forceInstallBrowser: false,
+            onProgress: (m) => {
+              progress.report({ message: String(m).replace(/^[📥📦🔧🔍⚠️✅]\s*/, '') });
+              panel.webview.postMessage({ type: 'browserSettingsProgress', message: m });
+            },
+          })
+        );
+        syncNodeExecEnv();
+        panel.webview.postMessage({
+          type: 'browserSettingsResult',
+          ok: true,
+          message: `✅ 浏览器与运行依赖已在「${targetDir}」安装就绪并验证通过！`,
+          ...getBrowserSettingsPayload(),
+        });
+      } catch (err) {
+        panel.webview.postMessage({
+          type: 'browserSettingsResult',
+          ok: false,
+          message: `安装失败：${err.message}`,
+          ...getBrowserSettingsPayload(),
+        });
       }
       break;
     }
@@ -475,6 +740,14 @@ async function handleWebviewMessage(msg, panel, mdPath) {
       const scriptPath = path.join(extContext.extensionUri.fsPath, 'scripts', 'xhs_screenshot.js');
 
       async function runScreenshot(retryAfterInstall) {
+        try {
+          await ensureBrowserForFeature('小红书截图导出', panel, 'xhsPythonProgress');
+        } catch (setupErr) {
+          try { fs.unlinkSync(tmpHtml); } catch (_) {}
+          panel.webview.postMessage({ type: 'xhsPythonError', message: setupErr.message });
+          return;
+        }
+        syncNodeExecEnv();
         panel.webview.postMessage({ type: 'xhsPythonProgress', message: '⏳ 渲染中，请稍候...' });
 
         const proc = spawn(process.execPath, [
@@ -484,6 +757,7 @@ async function handleWebviewMessage(msg, panel, mdPath) {
         ], { env: NODE_EXEC_ENV });
 
         let stdout = '';
+        let stderr = '';
         proc.stdout.on('data', d => {
           stdout += d.toString();
           // 实时转发 INFO 进度
@@ -494,24 +768,29 @@ async function handleWebviewMessage(msg, panel, mdPath) {
             }
           }
         });
+        proc.stderr.on('data', d => { stderr += d.toString(); });
 
         proc.on('close', async (code) => {
           try { fs.unlinkSync(tmpHtml); } catch(_) {}
 
-          if (code === 2 && !retryAfterInstall) {
-            // 未找到 Chromium → 自动安装后重试
-            panel.webview.postMessage({ type: 'xhsPythonProgress', message: '📥 首次使用，正在下载 Chromium（约 150MB）...' });
-            await installChromium(panel);
-            // 重新生成 HTML（tmpHtml 已被删除）
-            const htmlContent2 = buildXhsRenderHtmlByMode(bodyHtml, path.dirname(mdPath), theme, mode);
-            fs.writeFileSync(tmpHtml, htmlContent2, 'utf8');
-            runScreenshot(true);
+          const rawErrLine = (stdout.split('\n').find(l => l.startsWith('ERROR:')) || '').replace('ERROR:', '').trim() || stderr.trim();
+          if ((code === 2 || (code !== 0 && isBrowserInstallError({ message: rawErrLine }))) && !retryAfterInstall) {
+            try {
+              await ensureBrowserForFeature('小红书截图导出', panel, 'xhsPythonProgress', null, {
+                forcePrompt: true,
+                failureReason: rawErrLine || '未检测到可用的浏览器组件',
+              });
+              const htmlContent2 = buildXhsRenderHtmlByMode(bodyHtml, path.dirname(mdPath), theme, mode, renderOpts);
+              fs.writeFileSync(tmpHtml, htmlContent2, 'utf8');
+              runScreenshot(true);
+            } catch (installErr) {
+              panel.webview.postMessage({ type: 'xhsPythonError', message: installErr.message });
+            }
             return;
           }
 
           if (code !== 0) {
-            const errLine = stdout.split('\n').find(l => l.startsWith('ERROR:')) || '截图失败';
-            panel.webview.postMessage({ type: 'xhsPythonError', message: errLine.replace('ERROR:', '').trim() });
+            panel.webview.postMessage({ type: 'xhsPythonError', message: rawErrLine || '截图失败' });
             return;
           }
 
@@ -799,23 +1078,28 @@ async function handleWebviewMessage(msg, panel, mdPath) {
             const tmpHtml = path.join(os.tmpdir(), `m2a_cover_${Date.now()}.html`);
             fs.writeFileSync(tmpHtml, htmlContent, 'utf8');
 
-            let executablePath = findCoverChromium();
-            if (!executablePath) {
-              // 未找到浏览器 → 下载 Chromium 后重试一次
-              if (finished) return;
-              panel.webview.postMessage({type:'coverProgress', message:'📥 首次使用，正在下载 Chromium...'});
-              if (watchdog) clearTimeout(watchdog);
-              await installChromium(panel);
-              if (finished) return;
-              executablePath = findCoverChromium();
-              if (!executablePath) { finish(false, missingBrowserMessage()); return; }
-              armWatchdog(180000);
-            }
-            await ensureBrowserRuntime(panel, executablePath);
+            if (watchdog) clearTimeout(watchdog);
+            let ready = await ensureBrowserForFeature('封面图生成', panel, 'coverProgress');
+            let executablePath = ready.executablePath;
             if (finished) return;
+            armWatchdog(180000);
 
             const { chromium } = require('playwright-core');
-            const browser = await chromium.launch(launchOptions({ executablePath }));
+            let browser;
+            try {
+              browser = await chromium.launch(launchOptions({ executablePath }));
+            } catch (launchErr) {
+              if (!isBrowserInstallError(launchErr)) throw launchErr;
+              if (watchdog) clearTimeout(watchdog);
+              ready = await ensureBrowserForFeature('封面图生成', panel, 'coverProgress', null, {
+                forcePrompt: true,
+                failureReason: launchErr.message,
+              });
+              executablePath = ready.executablePath;
+              if (finished) return;
+              armWatchdog(180000);
+              browser = await chromium.launch(launchOptions({ executablePath }));
+            }
             browserRef = browser;
             let buf = null;
             try {
@@ -1335,10 +1619,15 @@ async function handleWebviewMessage(msg, panel, mdPath) {
         const status = social.cookieStatus(platform, await social.getCookies(platform, socialStorage()));
         panel.webview.postMessage({ type: 'socialLoginResult', platform, status });
       } catch (e) {
-        if (e.needInstall) {
-          panel.webview.postMessage({ type: 'socialLoginError', platform, message: '未找到 Chromium，正在下载…' });
-          await installChromium(panel);
-          panel.webview.postMessage({ type: 'socialLoginError', platform, message: 'Chromium 已就绪，请重新点击登录' });
+        if (e.needInstall || isBrowserInstallError(e)) {
+          try {
+            await ensureBrowserForFeature('社交平台浏览器登录', panel, '', (m) => {
+              panel.webview.postMessage({ type: 'socialLoginProgress', platform, message: m });
+            }, { forcePrompt: true, failureReason: e.message });
+            panel.webview.postMessage({ type: 'socialLoginError', platform, message: '✅ 浏览器与依赖已安装完成，请重新点击「登录」' });
+          } catch (installErr) {
+            panel.webview.postMessage({ type: 'socialLoginError', platform, message: installErr.message });
+          }
         } else {
           panel.webview.postMessage({ type: 'socialLoginError', platform, message: e.message });
         }
@@ -1510,7 +1799,12 @@ async function handleWebviewMessage(msg, panel, mdPath) {
               panel.webview.postMessage({ type: 'zhihuQrError', message: '解析登录结果失败：' + e.message });
             }
           } else if (line === 'NEED_INSTALL') {
-            panel.webview.postMessage({ type: 'zhihuQrError', message: '未找到 Chromium，请先使用小红书截图功能触发自动安装' });
+            try {
+              await ensureBrowserForFeature('知乎浏览器登录', panel, 'zhihuQrProgress');
+              panel.webview.postMessage({ type: 'zhihuQrError', message: '✅ 浏览器与依赖已安装就绪，请重新点击打开浏览器登录' });
+            } catch (installErr) {
+              panel.webview.postMessage({ type: 'zhihuQrError', message: installErr.message });
+            }
           } else if (line.startsWith('ERROR:')) {
             panel.webview.postMessage({ type: 'zhihuQrError', message: line.slice(6) });
           }
@@ -2339,9 +2633,19 @@ async function ensureXhsImages(mdPath, panel, platform) {
 
 /** 跑截图脚本，把文章渲染成长图存到 <base>_xhs/，返回图片路径 */
 function exportXhsImages(mdPath, panel, platform, retried = false, exportMode) {
-  return new Promise((resolve, reject) => {
+  return new Promise(async (resolve, reject) => {
     const { spawn } = require('child_process');
     const os = require('os');
+
+    try {
+      await ensureBrowserForFeature('小红书长图导出', panel, '', (m) => {
+        if (panel) panel.webview.postMessage({ type: 'socialPublishProgress', platform, message: m });
+      });
+    } catch (setupErr) {
+      reject(setupErr);
+      return;
+    }
+    syncNodeExecEnv();
 
     const cfg = vscode.workspace.getConfiguration('markdown2anything');
     const mode = exportMode || cfg.get('xhs.exportMode', 'classic');
@@ -2361,6 +2665,7 @@ function exportXhsImages(mdPath, panel, platform, retried = false, exportMode) {
     ], { env: NODE_EXEC_ENV });
 
     let stdout = '';
+    let stderr = '';
     proc.stdout.on('data', d => {
       stdout += d.toString();
       for (const line of d.toString().split('\n')) {
@@ -2369,18 +2674,24 @@ function exportXhsImages(mdPath, panel, platform, retried = false, exportMode) {
         }
       }
     });
+    proc.stderr.on('data', d => { stderr += d.toString(); });
 
     proc.on('close', async (code) => {
       try { fs.unlinkSync(tmpHtml); } catch (_) {}
-      if (code === 2 && !retried) {
-        panel.webview.postMessage({ type: 'socialPublishProgress', platform, message: '首次使用，正在下载 Chromium…' });
-        await installChromium(panel);
-        resolve(await exportXhsImages(mdPath, panel, platform, true));
+      const rawErr = (stdout.split('\n').find(l => l.startsWith('ERROR:')) || '').replace('ERROR:', '').trim() || stderr.trim();
+      if ((code === 2 || (code !== 0 && isBrowserInstallError({ message: rawErr }))) && !retried) {
+        try {
+          await ensureBrowserForFeature('小红书长图导出', panel, '', (m) => {
+            if (panel) panel.webview.postMessage({ type: 'socialPublishProgress', platform, message: m });
+          }, { forcePrompt: true, failureReason: rawErr });
+          resolve(await exportXhsImages(mdPath, panel, platform, true, exportMode));
+        } catch (installErr) {
+          reject(installErr);
+        }
         return;
       }
       if (code !== 0) {
-        const err = stdout.split('\n').find(l => l.startsWith('ERROR:')) || '截图失败';
-        reject(new Error(err.replace('ERROR:', '').trim()));
+        reject(new Error(rawErr || '截图失败'));
         return;
       }
       resolve(listExportedXhsImages(mdPath));
@@ -2448,14 +2759,17 @@ function listExportedXhsImages(mdPath) {
 
 function sendConfig(panel) {
   const cfg = vscode.workspace.getConfiguration('markdown2anything');
-  panel.webview.postMessage({
-    type: 'config',
-    appid: cfg.get('appid', ''),
-    appSecret: cfg.get('appSecret', ''),
-    author: cfg.get('author', ''),
-    digest: cfg.get('digest', ''),
-    previewContentWidth: cfg.get('preview.contentWidth', 70),
-  });
+  getBrowserSettingsPayloadAsync().then((browserState) => {
+    panel.webview.postMessage({
+      type: 'config',
+      appid: cfg.get('appid', ''),
+      appSecret: cfg.get('appSecret', ''),
+      author: cfg.get('author', ''),
+      digest: cfg.get('digest', ''),
+      previewContentWidth: cfg.get('preview.contentWidth', 70),
+      ...browserState,
+    });
+  }).catch(() => {});
 }
 
 // ─────────────────────────────────────────────
@@ -2755,7 +3069,7 @@ function resolvePdfOutputPath(mdPath, customOutputPath) {
   const raw = String(customOutputPath || '').trim();
   if (!raw) return path.join(mdDir, `${base}.pdf`);
 
-  let resolved = path.isAbsolute(raw) ? raw : path.join(mdDir, raw);
+  let resolved = path.isAbsolute(raw) || raw.startsWith('~') ? expandUserPath(raw) : path.join(mdDir, raw);
   if (raw.endsWith('/') || raw.endsWith('\\') || (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory())) {
     return path.join(resolved, `${base}.pdf`);
   }
@@ -2790,31 +3104,34 @@ async function exportPdfForMarkdown(mdPath, opts = {}) {
     pageNumbers,
   });
 
-  let executablePath = findCoverChromium();
-  if (!executablePath) {
-    onProgress('📥 首次使用，正在下载 Chromium 渲染引擎（约 150MB）...');
-    await installChromium(panel, onProgress);
-    executablePath = findCoverChromium();
-    if (!executablePath) {
-      throw new Error(missingBrowserMessage());
-    }
-  }
-  if (panel) {
-    await ensureBrowserRuntime(panel, executablePath, 'pdfProgress');
-  }
+  let { executablePath } = await ensureBrowserForFeature('PDF 导出', panel, 'pdfProgress', onProgress);
+
+  const runExport = async (exePath) => pdfExporter.exportHtmlToPdf({
+    htmlContent,
+    outFile,
+    executablePath: exePath,
+    format,
+    pageNumbers,
+    bgColor: theme.wrapperBg || '#ffffff',
+    onProgress,
+  });
 
   try {
-    await pdfExporter.exportHtmlToPdf({
-      htmlContent,
-      outFile,
-      executablePath,
-      format,
-      pageNumbers,
-      bgColor: theme.wrapperBg || '#ffffff',
-      onProgress,
-    });
+    await runExport(executablePath);
   } catch (err) {
-    throw new Error(browserErrorMessage(err));
+    if (isBrowserInstallError(err)) {
+      const repaired = await ensureBrowserForFeature('PDF 导出', panel, 'pdfProgress', onProgress, {
+        forcePrompt: true,
+        failureReason: err.message,
+      });
+      try {
+        await runExport(repaired.executablePath);
+      } catch (err2) {
+        throw new Error(browserErrorMessage(err2));
+      }
+    } else {
+      throw new Error(browserErrorMessage(err));
+    }
   }
 
   return { outFile, theme };

@@ -29,6 +29,7 @@ const FORWARD_CHANNELS = [
   'coverHistory', 'coverSaveBgDone', 'coverTitleStateSaved',
   'savePreviewSettingDone',
   'pdfProgress', 'pdfResult',
+  'browserDirPicked', 'browserSettingsProgress', 'browserSettingsResult',
 ];
 
 // 顶层主动注册：主进程 → window.postMessage（panel.html 的 message 监听器接收）
@@ -47,6 +48,7 @@ const SEND_CHANNELS = [
   'newFile', 'openExternal', 'saveFile',
   // 补齐
   'savePreviewSetting', 'requestCursorLine', 'scrollToEditorLine',
+  'saveBrowserSettings', 'browseBrowserInstallDir', 'installBrowserFromSettings',
   'zhihuCheckLogin', 'zhihuGetArticleId', 'zhihuStartQr', 'zhihuPollQr',
   'zhihuSaveCookie', 'zhihuLogout', 'zhihuPublish', 'zhihuSaveDraft',
   'llmGetConfig', 'llmSaveConfig', 'llmTestConnection', 'llmFetchFreeModels',

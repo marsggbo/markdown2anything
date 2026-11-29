@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.4] - 2026-11-28
+
+- 新增 **云端 SSH 免 root 交互式自动安装浏览器与全量运行依赖**：当 PDF 导出、封面生成、小红书截图、公式/SVG 转图或浏览器登录缺少 Chromium 或系统动态库时，自动弹出「是否需要自动安装？」确认框，默认推荐安装到个人 `$HOME/.cache/markdown2anything`（共享服务器下自动识别个人 HOME 并避开公共 `/root`），也支持手动指定自定义目录。
+- 预览窗口 **「⋮ 更多 → ⚙️ 设置」** 新增「🌐 浏览器与依赖路径（免 root）」配置区，支持可视化查看浏览器状态、手动输入或浏览选择路径、一键安装/修复依赖及恢复 `$HOME/.cache` 默认目录。
+- 新增跨发行版免 root 系统运行库自动补齐：除 Debian / Ubuntu（`apt-get download` + 用户态软件源索引兜底）外，完整支持 Rocky Linux / RHEL / CentOS / Fedora / AlmaLinux（`dnf download` / `yumdownloader` + `rpm2cpio` 递归补齐 `.so` 传递依赖），修复 `ldd` 检测未注入用户态 `LD_LIBRARY_PATH` 及 `playwright-core` CLI 入口路径问题。
+- 新增命令面板入口 `markdown2anything.setupBrowser`（「安装 / 配置浏览器与运行依赖（免 root）」），支持随时切换或预装浏览器依赖目录。
+
 ## [5.0.3] - 2026-11-27
 
 - 新增 **主题一致 PDF 导出**：预览工具栏「💾 导出 → 📕 PDF」及右键 / 命令面板 `markdown2anything.exportPdf`，导出的 PDF 与用户当前选择的预览主题（全部 14 套内置主题及自定义 CSS）严格保持一致。

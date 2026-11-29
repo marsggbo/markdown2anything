@@ -377,6 +377,31 @@ ipcMain.on('savePreviewSetting', (_event, msg) => {
   sendToRenderer('savePreviewSettingDone', { key: msg && msg.key });
 });
 
+ipcMain.on('saveBrowserSettings', (_event, msg) => {
+  const { expandUserPath, canWritePath, getRecommendedInstallInfo, findChromium } = require('../lib/browser');
+  const rawDir = String((msg && msg.browserInstallDir) || '').trim();
+  const resolved = rawDir ? expandUserPath(rawDir) : '';
+  if (resolved && !canWritePath(resolved)) {
+    sendToRenderer('browserSettingsResult', {
+      ok: false,
+      message: `无写入权限：${resolved}`,
+    });
+    return;
+  }
+  configStore.browserInstallDir = resolved;
+  if (resolved) process.env.M2A_BROWSER_INSTALL_DIR = resolved;
+  else delete process.env.M2A_BROWSER_INSTALL_DIR;
+  saveConfigToDisk();
+  const rec = getRecommendedInstallInfo();
+  sendToRenderer('browserSettingsResult', {
+    ok: true,
+    message: resolved ? '✅ 浏览器依赖路径已保存' : '✅ 已恢复默认路径',
+    browserInstallDir: resolved,
+    recommendedInstallDir: rec.dir,
+    detectedExecutable: findChromium() || '',
+  });
+});
+
 ipcMain.on('requestCursorLine', () => {
   // Electron 编辑器与预览同页，由注入脚本直接处理，主进程无需响应
 });
@@ -835,8 +860,10 @@ function installChromium() {
   return new Promise((resolve) => {
     const { spawn } = require('child_process');
     const appRoot = path.join(__dirname, '..');
-    const cliPath = path.join(appRoot, 'node_modules', 'playwright-core', 'lib', 'cli', 'program.js');
-    const proc = spawn(process.execPath, [cliPath, 'install', 'chromium']);
+    const cliPath = path.join(appRoot, 'node_modules', 'playwright-core', 'cli.js');
+    const proc = spawn(process.execPath, [cliPath, 'install', 'chromium'], {
+      env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' }),
+    });
     proc.stdout.on('data', d => {
       const line = d.toString().trim();
       if (line) sendToRenderer('xhsPythonProgress', { message: '📥 ' + line });

@@ -1195,7 +1195,7 @@
           <span class="item-icon">⚙️</span>
           <span class="dropdown-item-content">
             <span class="item-label">设置</span>
-            <span class="item-desc">正文宽度 / 表格显示 / 预览选项</span>
+            <span class="item-desc">正文宽度 / 表格显示 / 浏览器依赖路径</span>
           </span>
         </button>
       </div>
@@ -1344,6 +1344,37 @@
           <div class="section-block-title">🎨 自定义样式</div>
           <p class="hint" style="color:#999;">需要覆盖主题的 CSS（标题颜色、行距、表格边框等）？</p>
           <button class="btn btn-secondary" id="btn-settings-open-style" style="width:100%;margin-top:8px;">打开「自定义样式」面板</button>
+        </div>
+
+        <div class="section-block">
+          <div class="section-block-title">🌐 浏览器与依赖路径（免 root）</div>
+          <p class="hint" style="margin-top:2px;color:#999;">用于 PDF 导出、封面生成、小红书截图及公式/SVG 转图。默认安装到你的个人 <code>$HOME/.cache/markdown2anything</code>，不写入公共 <code>/root</code>。</p>
+          <div id="setting-browser-status" style="margin-top:8px;padding:7px 9px;background:#1a1f26;border:1px solid #333b46;border-radius:6px;font-size:11.5px;color:#bbb;word-break:break-all;line-height:1.5;">检测中…</div>
+
+          <label style="margin-top:10px;">依赖自动安装目录（浏览器 + Linux 运行库）</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="text" id="setting-browser-install-dir" placeholder="留空默认使用 $HOME/.cache/markdown2anything" style="flex:1;box-sizing:border-box;">
+            <button class="btn btn-secondary" id="btn-setting-browse-dir" type="button" style="padding:5px 10px;" title="浏览并选择安装目录">📁 选择</button>
+          </div>
+          <p class="hint" id="setting-browser-default-hint" style="margin-top:4px;color:#888;word-break:break-all;">留空默认目录：$HOME/.cache/markdown2anything</p>
+
+          <details class="section-details" style="margin-top:8px;">
+            <summary>🔧 高级：直接指定已有 Chrome 可执行文件（可选） <span class="toggle-arrow">▶</span></summary>
+            <div class="section-details-body">
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="text" id="setting-browser-exe-path" placeholder="例：~/.cache/ms-playwright/chromium-1217/chrome-linux64/chrome" style="flex:1;box-sizing:border-box;">
+                <button class="btn btn-secondary" id="btn-setting-browse-exe" type="button" style="padding:5px 10px;" title="选择浏览器可执行文件">📁 选择</button>
+              </div>
+              <p class="hint" style="margin-top:4px;color:#888;">留空即可自动从上方安装目录或 <code>$HOME/.cache/ms-playwright</code> 中查找。</p>
+            </div>
+          </details>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+            <button class="btn btn-primary" id="btn-setting-save-browser" type="button" style="flex:1;">💾 保存路径</button>
+            <button class="btn btn-secondary" id="btn-setting-install-browser" type="button" style="flex:1;">📥 自动安装 / 修复依赖</button>
+            <button class="btn btn-secondary" id="btn-setting-reset-browser" type="button" style="padding:5px 10px;" title="清空自定义路径，恢复 $HOME/.cache 默认目录">↺ 默认</button>
+          </div>
+          <p class="hint" id="setting-browser-progress" style="margin-top:8px;color:#4ea1ff;white-space:pre-wrap;word-break:break-all;display:none;"></p>
         </div>
 
       </div>
@@ -3711,6 +3742,114 @@
     });
     applyContentWidth(savedWidth, false);
 
+    // ─── 浏览器与依赖路径设置（更多 → 设置）───
+    const browserInstallInput = document.getElementById('setting-browser-install-dir');
+    const browserExeInput     = document.getElementById('setting-browser-exe-path');
+    const browserStatusEl     = document.getElementById('setting-browser-status');
+    const browserDefaultHint  = document.getElementById('setting-browser-default-hint');
+    const browserProgressEl   = document.getElementById('setting-browser-progress');
+    const btnSaveBrowser      = document.getElementById('btn-setting-save-browser');
+    const btnInstallBrowser   = document.getElementById('btn-setting-install-browser');
+    const btnResetBrowser     = document.getElementById('btn-setting-reset-browser');
+    const btnBrowseDir        = document.getElementById('btn-setting-browse-dir');
+    const btnBrowseExe        = document.getElementById('btn-setting-browse-exe');
+
+    let _browserSaveTimer = null;
+
+    function renderBrowserSettingsState(payload) {
+      if (!payload) return;
+      if (browserInstallInput && payload.browserInstallDir !== undefined) {
+        browserInstallInput.value = payload.browserInstallDir || '';
+      }
+      if (browserExeInput && payload.browserPath !== undefined) {
+        browserExeInput.value = payload.browserPath || '';
+      }
+      if (payload.recommendedInstallDir) {
+        if (browserInstallInput) {
+          browserInstallInput.placeholder = '留空默认：' + payload.recommendedInstallDir;
+        }
+        if (browserDefaultHint) {
+          const spaceTxt = payload.recommendedFreeSpace ? '（' + payload.recommendedFreeSpace + '）' : '';
+          browserDefaultHint.textContent = '当前生效目录：' + (payload.browserInstallDir || payload.recommendedInstallDir) + spaceTxt;
+        }
+      }
+      if (browserStatusEl) {
+        const missing = Array.isArray(payload.missingLibs) ? payload.missingLibs : [];
+        if (payload.detectedExecutable && missing.length === 0) {
+          browserStatusEl.style.color = '#6ee7b7';
+          browserStatusEl.textContent = '✅ 已就绪：' + payload.detectedExecutable;
+        } else if (payload.detectedExecutable && missing.length > 0) {
+          browserStatusEl.style.color = '#fbbf24';
+          browserStatusEl.textContent = '⚠️ 已找到浏览器（' + payload.detectedExecutable + '），但缺少运行库 ' + missing.slice(0, 3).join('、') + '，请点击下方「自动安装 / 修复依赖」';
+        } else {
+          browserStatusEl.style.color = '#fbbf24';
+          browserStatusEl.textContent = '⚠️ 当前路径下尚未检测到浏览器，可点击下方「自动安装 / 修复依赖」一键安装（免 root）';
+        }
+      }
+    }
+
+    if (btnBrowseDir) btnBrowseDir.addEventListener('click', () => {
+      vscode.postMessage({
+        type: 'browseBrowserInstallDir',
+        target: 'installDir',
+        currentValue: browserInstallInput ? browserInstallInput.value : '',
+      });
+    });
+    if (btnBrowseExe) btnBrowseExe.addEventListener('click', () => {
+      vscode.postMessage({
+        type: 'browseBrowserInstallDir',
+        target: 'browserPath',
+        currentValue: browserExeInput ? browserExeInput.value : '',
+      });
+    });
+    if (btnSaveBrowser) btnSaveBrowser.addEventListener('click', () => {
+      btnSaveBrowser.disabled = true;
+      btnSaveBrowser.textContent = '⏳ 保存中...';
+      if (browserProgressEl) {
+        browserProgressEl.style.display = 'block';
+        browserProgressEl.style.color = '#4ea1ff';
+        browserProgressEl.textContent = '⏳ 正在保存路径配置并校验浏览器状态...';
+      }
+      if (_browserSaveTimer) clearTimeout(_browserSaveTimer);
+      _browserSaveTimer = setTimeout(() => {
+        btnSaveBrowser.disabled = false;
+        btnSaveBrowser.textContent = '💾 保存路径';
+        if (browserProgressEl) {
+          browserProgressEl.style.display = 'block';
+          browserProgressEl.style.color = '#fbbf24';
+          browserProgressEl.textContent = '⚠️ 插件后台进程尚未加载新版本代码，请按 Cmd+Shift+P（Windows/Linux 按 Ctrl+Shift+P）输入 Reload Window 重新加载窗口后再试！';
+        }
+        showToast('请先执行 Reload Window 重新加载窗口使新插件生效', 'error');
+      }, 4000);
+      vscode.postMessage({
+        type: 'saveBrowserSettings',
+        browserInstallDir: browserInstallInput ? browserInstallInput.value.trim() : '',
+        browserPath: browserExeInput ? browserExeInput.value.trim() : '',
+      });
+    });
+    if (btnResetBrowser) btnResetBrowser.addEventListener('click', () => {
+      if (browserInstallInput) browserInstallInput.value = '';
+      if (browserExeInput) browserExeInput.value = '';
+      if (btnSaveBrowser) {
+        btnSaveBrowser.disabled = true;
+        btnSaveBrowser.textContent = '⏳ 恢复中...';
+      }
+      vscode.postMessage({ type: 'saveBrowserSettings', browserInstallDir: '', browserPath: '' });
+    });
+    if (btnInstallBrowser) btnInstallBrowser.addEventListener('click', () => {
+      btnInstallBrowser.disabled = true;
+      btnInstallBrowser.textContent = '⏳ 安装校验中...';
+      if (browserProgressEl) {
+        browserProgressEl.style.display = 'block';
+        browserProgressEl.style.color = '#4ea1ff';
+        browserProgressEl.textContent = '⏳ 正在检测并安装浏览器及运行依赖（免 root）...';
+      }
+      vscode.postMessage({
+        type: 'installBrowserFromSettings',
+        browserInstallDir: browserInstallInput ? browserInstallInput.value.trim() : '',
+      });
+    });
+
     // ───（表格展开设置联动见 applyTableMode 定义处）───
 
     // 应用自定义 CSS
@@ -4033,6 +4172,48 @@
               const st = (typeof vscode !== 'undefined' && vscode.getState) ? vscode.getState() : null;
               if (!st || !st.contentWidth) applyContentWidth(msg.previewContentWidth, false);
             } catch (_) {}
+          }
+          if (typeof renderBrowserSettingsState === 'function') {
+            renderBrowserSettingsState(msg);
+          }
+          break;
+        }
+        case 'browserDirPicked': {
+          if (msg.target === 'browserPath' && browserExeInput) {
+            browserExeInput.value = msg.path || '';
+          } else if (browserInstallInput) {
+            browserInstallInput.value = msg.path || '';
+          }
+          break;
+        }
+        case 'browserSettingsProgress': {
+          if (browserProgressEl) {
+            browserProgressEl.style.display = 'block';
+            browserProgressEl.style.color = '#4ea1ff';
+            browserProgressEl.textContent = msg.message || '';
+          }
+          break;
+        }
+        case 'browserSettingsResult': {
+          if (_browserSaveTimer) { clearTimeout(_browserSaveTimer); _browserSaveTimer = null; }
+          if (btnSaveBrowser) {
+            btnSaveBrowser.disabled = false;
+            btnSaveBrowser.textContent = '💾 保存路径';
+          }
+          if (btnInstallBrowser) {
+            btnInstallBrowser.disabled = false;
+            btnInstallBrowser.textContent = '📥 自动安装 / 修复依赖';
+          }
+          if (typeof renderBrowserSettingsState === 'function') {
+            renderBrowserSettingsState(msg);
+          }
+          if (browserProgressEl && msg.message) {
+            browserProgressEl.style.display = 'block';
+            browserProgressEl.style.color = msg.ok ? '#6ee7b7' : '#f87171';
+            browserProgressEl.textContent = msg.message;
+          }
+          if (msg.message) {
+            showToast(msg.message, msg.ok ? 'success' : 'error');
           }
           break;
         }
