@@ -30,10 +30,10 @@
 ext install marsggbo.markdown2anything
 ```
 
-从 [GitHub Releases](https://github.com/marsggbo/markdown2anything/releases) 下载 5.0.4 安装包，通过扩展面板的「从 VSIX 安装…」选择，或在安装包目录运行：
+从 [GitHub Releases](https://github.com/marsggbo/markdown2anything/releases) 下载 5.0.5 安装包，通过扩展面板的「从 VSIX 安装…」选择，或在安装包目录运行：
 
 ```bash
-code --install-extension ./markdown2anything-5.0.4.vsix
+code --install-extension ./markdown2anything-5.0.5.vsix
 ```
 
 **2. 打开预览**
@@ -236,7 +236,7 @@ AI 把长文拆成串推 thread，每条控制在 280 字内，配图自动按�
 
 - 正文目录：在独立行写 `[toc]`（大小写均可），自动生成指向正文标题的目录。HTML 可点击跳转，外部平台是否保留跳转取决于其编辑器规则。
 - 行内公式：支持 `$x+y$` 和 `\(x+y\)`；代码块及行内代码里的示例保持原样。
-- Mermaid 图表：使用 `mermaid` 代码块，预览和导出生成 SVG。
+- Mermaid 图表：使用 `mermaid` 代码块，预览和导出通过本地 Chrome / Chromium 生成 SVG，不访问在线图表服务。需要时可在预览「⋮ 更多 → ⚙️ 设置」安装或配置浏览器；渲染失败会显示说明并保留源码。
 - Callout：使用 `::: tip`、`::: warning`、`::: danger`、`::: success` 等容器。
 - 脚注：使用 `正文[^1]` 和文末 `[^1]: 脚注内容`。
 - 图片尺寸与对齐：支持 `![架构图](diagram.png){width=70% align=center}`。

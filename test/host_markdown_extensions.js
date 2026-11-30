@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { renderMarkdown } = require('../lib/converter');
+const cheerio = require('cheerio');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2a-markdown-'));
 const file = path.join(dir, 'extensions.md');
@@ -32,7 +33,12 @@ fs.writeFileSync(file, [
 const { bodyHtml } = renderMarkdown(file);
 assert.match(bodyHtml, /class="callout callout-warning"/);
 assert.match(bodyHtml, /class="mermaid-diagram"/);
-assert.match(bodyHtml, /<svg[\s>]/);
+const $ = cheerio.load(bodyHtml);
+assert.equal($('.mermaid-diagram > svg').length, 1, '图表容器必须生成自己的 SVG');
+assert.equal($('.mermaid-diagram svg .node').length, 2, '必须渲染两个流程节点，不能把代码装饰 SVG 当成图');
+assert.equal($('.mermaid-diagram svg .flowchart-link').length, 1, '必须渲染流程连线');
+assert.match($('.mermaid-diagram').text(), /开始/);
+assert.equal($('.mermaid-diagram pre, .mermaid-diagram .mac-dots').length, 0);
 assert.match(bodyHtml, /width:60%/);
 assert.match(bodyHtml, /margin:0 0 0 auto/);
 assert.match(bodyHtml, /class="footnotes"/);
