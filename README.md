@@ -234,11 +234,15 @@ AI 把长文拆成串推 thread，每条控制在 280 字内，配图自动按�
 
 ### Markdown 增强语法
 
+- 正文目录：在独立行写 `[toc]`（大小写均可），自动生成指向正文标题的目录。HTML 可点击跳转，外部平台是否保留跳转取决于其编辑器规则。
+- 行内公式：支持 `$x+y$` 和 `\(x+y\)`；代码块及行内代码里的示例保持原样。
 - Mermaid 图表：使用 `mermaid` 代码块，预览和导出生成 SVG。
 - Callout：使用 `::: tip`、`::: warning`、`::: danger`、`::: success` 等容器。
 - 脚注：使用 `正文[^1]` 和文末 `[^1]: 脚注内容`。
 - 图片尺寸与对齐：支持 `![架构图](diagram.png){width=70% align=center}`。
 - 代码块增强：支持 `filename=app.js`、`line-numbers`，用于显示文件名和行号。
+
+微信「复制带格式」会使用样式面板中已经应用的自定义 CSS。编辑 CSS 后请先应用，再复制；支持 `.article-wrapper` 及其子元素选择器。
 
 ## 🖥️ Electron 桌面版（macOS dmg）
 

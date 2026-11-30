@@ -2837,7 +2837,11 @@
       btn.disabled = true;
       const label = btn.querySelector('.item-label');
       if (label) label.textContent = '⏳ 处理中...';
-      vscode.postMessage({ type: 'getWechatHtml' });
+      const customCss = document.getElementById('custom-style').textContent;
+      vscode.postMessage({
+        type: 'getWechatHtml',
+        ...(customCss ? { customCss } : {}),
+      });
     });
 
     // 上传公众号草稿箱

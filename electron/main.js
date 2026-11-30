@@ -350,7 +350,7 @@ ipcMain.on('exportHtml', async () => {
 let lastBodyHtml = '';
 let lastRawMarkdown = '';
 
-ipcMain.on('getWechatHtml', () => {
+ipcMain.on('getWechatHtml', (_event, msg = {}) => {
   try {
     if (!lastBodyHtml) {
       sendToRenderer('wechatHtmlError', { message: '请先在左侧编辑器输入内容' });
@@ -358,7 +358,7 @@ ipcMain.on('getWechatHtml', () => {
     }
     const templatePath = getTemplatePath();
     const theme = getTheme(currentThemeId);
-    const html = buildWechatCopyHtml(lastBodyHtml, templatePath, theme);
+    const html = buildWechatCopyHtml(lastBodyHtml, templatePath, theme, { customCss: msg.customCss });
     sendToRenderer('wechatHtml', { html });
   } catch (err) {
     sendToRenderer('wechatHtmlError', { message: err.message });
@@ -520,6 +520,8 @@ ipcMain.on('llmFetchFreeModels', () => sendToRenderer('llmFreeModels', { models:
 // ── 知乎发布（复用 lib/zhihu.js）──
 
 const zhihu = require('../lib/zhihu');
+const { imageSources } = require('../lib/publish-images');
+const zhihuCopyImageCache = {};
 const ZHIHU_COOKIE_PATH = path.join(app.getPath('userData'), 'zhihu-cookie.txt');
 
 function getZhihuCookie() {
@@ -767,7 +769,7 @@ function cleanZhihuCode(html) {
   });
 }
 
-ipcMain.on('getZhihuHtml', () => {
+ipcMain.on('getZhihuHtml', async () => {
   try {
     if (!lastBodyHtml) {
       sendToRenderer('zhihuHtmlError', { message: '请先在左侧编辑器输入内容' });
@@ -775,8 +777,22 @@ ipcMain.on('getZhihuHtml', () => {
     }
     const templatePath = getTemplatePath();
     const theme = getTheme(currentThemeId);
-    const html = cleanZhihuCode(buildZhihuCopyHtml(lastBodyHtml, templatePath, theme));
-    sendToRenderer('zhihuHtml', { html });
+    let html = cleanZhihuCode(buildZhihuCopyHtml(lastBodyHtml, templatePath, theme));
+    const imgCount = imageSources(html).length;
+    const cookieStr = getZhihuCookie();
+    const loggedIn = zhihu.isLoggedIn(cookieStr);
+    let imgUploaded = 0;
+    let imgReused = 0;
+    if (imgCount > 0 && loggedIn) {
+      sendToRenderer('zhihuHtmlProgress', { message: `正在上传 ${imgCount} 张图片到知乎图床...` });
+      const up = await zhihu.uploadImagesInHtml(html, cookieStr, null, zhihuCopyImageCache, {
+        baseDir: currentFilePath ? path.dirname(currentFilePath) : process.cwd(),
+      });
+      html = up.html;
+      imgUploaded = up.total - up.failed;
+      imgReused = up.reused || 0;
+    }
+    sendToRenderer('zhihuHtml', { html, imgCount, imgUploaded, imgReused, loggedIn });
   } catch (err) {
     sendToRenderer('zhihuHtmlError', { message: err.message });
   }

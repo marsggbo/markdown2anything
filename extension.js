@@ -11,6 +11,7 @@ const { renderMarkdown, buildFullHtml, buildWechatCopyHtml, buildZhihuCopyHtml, 
 const { THEMES, DEFAULT_THEME_ID, getTheme } = require('./lib/themes');
 const pdfExporter = require('./lib/pdf');
 const zhihu = require('./lib/zhihu');
+const { imageSources } = require('./lib/publish-images');
 const llm = require('./lib/llm');
 const social = require('./lib/social');
 const cover = require('./lib/cover');
@@ -852,7 +853,7 @@ async function handleWebviewMessage(msg, panel, mdPath) {
         // 远程图片下载转 base64 内联：微信编辑器拒绝外链图片，粘贴后图片才能显示
         const inlined = await inlineRemoteImages(bodyHtml);
         const theme = getTheme(currentThemeId);
-        const html = buildWechatCopyHtml(inlined, templatePath, theme);
+        const html = buildWechatCopyHtml(inlined, templatePath, theme, { customCss: msg.customCss });
         panel.webview.postMessage({ type: 'wechatHtml', html });
       } catch (err) {
         log(`buildWechatCopyHtml 失败: ${err.message}`);
@@ -869,14 +870,12 @@ async function handleWebviewMessage(msg, panel, mdPath) {
         const templateName = cfg.get('template', 'wechat');
         const templatePath = getTemplatePath(workspacePath, templateName);
         const { bodyHtml } = renderMarkdown(mdPath);
-        // 远程图片下载转 base64 内联（保证本地/远程图片统一为 data URI）
-        const inlined = await inlineRemoteImages(bodyHtml);
         const theme = getTheme(currentThemeId);
-        let html = buildZhihuCopyHtml(inlined, templatePath, theme);
+        let html = buildZhihuCopyHtml(bodyHtml, templatePath, theme);
 
         // 知乎编辑器只认自己图床（zhimg.com）的图片，base64 粘贴会被拒绝。
         // 若用户已登录知乎，自动上传图片到知乎图床替换为 CDN URL，粘贴即可显示。
-        const imgCount = (html.match(/data:image\//g) || []).length;
+        const imgCount = imageSources(html).length;
         const cookieStr = await getZhihuCookie();
         const loggedIn = zhihu.isLoggedIn(cookieStr);
         let imgUploaded = 0;
@@ -885,10 +884,12 @@ async function handleWebviewMessage(msg, panel, mdPath) {
         if (imgCount > 0 && loggedIn) {
           panel.webview.postMessage({ type: 'zhihuHtmlProgress', message: `正在上传 ${imgCount} 张图片到知乎图床...` });
           try {
-            // 去重缓存：图片内容 md5 → CDN URL，存 globalState 持久化（重启不丢）
+            // 上传器按账号和图片内容隔离缓存，存 globalState 持久化。
             const cacheKey = 'zhihu.imgCache';
             const cache = extContext.globalState.get(cacheKey, {});
-            const up = await zhihu.uploadImagesInHtml(html, cookieStr, null, cache);
+            const up = await zhihu.uploadImagesInHtml(html, cookieStr, null, cache, {
+              baseDir: path.dirname(mdPath),
+            });
             html = up.html;
             imgUploaded = up.total - up.failed;
             imgReused = up.reused || 0;

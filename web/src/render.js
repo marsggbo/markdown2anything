@@ -81,18 +81,22 @@ const blockMathExt = {
   },
 };
 
-// ── marked 扩展：行内公式 $...$ ──
+// ── marked 扩展：行内公式 $...$ 和 \(...\) ──
 const inlineMathExt = {
   name: 'inlineMath',
   level: 'inline',
   start(src) {
     let i = src.indexOf('$');
     while (i !== -1 && src[i + 1] === '$') i = src.indexOf('$', i + 2);
-    return i >= 0 ? i : undefined;
+    const paren = src.indexOf('\\(');
+    const starts = [i, paren].filter(index => index >= 0);
+    return starts.length ? Math.min(...starts) : undefined;
   },
   tokenizer(src) {
     if (src.startsWith('$$')) return undefined;
-    const match = src.match(/^\$([^\$\n]+?)\$/);
+    const match = src.startsWith('\\(')
+      ? src.match(/^\\\(((?:\\[^\r\n]|[^\\\r\n])+?)\\\)/)
+      : src.match(/^\$([^\$\n]+?)\$/);
     if (match) return { type: 'inlineMath', raw: match[0], math: match[1] };
   },
   renderer(token) {
@@ -104,6 +108,23 @@ const inlineMathExt = {
     } catch (e) {
       return `<code class="math">${escapeHtml(token.math)}</code>`;
     }
+  },
+};
+
+const tocExt = {
+  name: 'toc',
+  level: 'block',
+  start(src) {
+    // marked 的 start 输入已去掉首字符，必须看到换行才可确认行首。
+    const match = src.match(/\n {0,3}\[toc\][ \t]*(?:\r?\n|$)/i);
+    return match ? match.index + 1 : undefined;
+  },
+  tokenizer(src) {
+    const match = src.match(/^ {0,3}\[toc\][ \t]*(?:\r?\n|$)/i);
+    if (match) return { type: 'toc', raw: match[0] };
+  },
+  renderer() {
+    return '<nav class="m2a-toc" data-m2a-toc aria-label="目录"></nav>\n';
   },
 };
 
@@ -164,7 +185,7 @@ mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'defaul
 markedInstance.use({
   gfm: true,
   breaks: false,
-  extensions: [blockMathExt, inlineMathExt, footnoteRefExt, calloutExt, mermaidExt],
+  extensions: [blockMathExt, inlineMathExt, tocExt, footnoteRefExt, calloutExt, mermaidExt],
   renderer: {
     code(code, infostring) {
       const info = String(infostring || '');
@@ -239,6 +260,29 @@ function enhanceCodeHtml(parsedHtml) {
     wrap.style.cssText = 'overflow-x:auto;-webkit-overflow-scrolling:touch;';
     t.parentNode.insertBefore(wrap, t);
     wrap.appendChild(t);
+  });
+  const headingNodes = [...div.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const headingSet = new Set(headingNodes);
+  const usedIds = new Set([...div.querySelectorAll('[id]')].filter(el => !headingSet.has(el)).map(el => el.id));
+  const reservedIds = new Set(headingNodes.map(el => el.id).filter(Boolean));
+  const headings = headingNodes.map(el => {
+    const text = el.textContent.trim();
+    const existingId = el.id;
+    const base = existingId || text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '') || 'heading';
+    let id = base;
+    let suffix = 1;
+    while (usedIds.has(id) || (id !== existingId && reservedIds.has(id))) id = `${base}-${suffix++}`;
+    usedIds.add(id);
+    el.id = id;
+    return { id, text, level: Number(el.tagName.slice(1)) };
+  });
+  const minLevel = Math.min(...headings.map(heading => heading.level), 6);
+  const tocHtml = '<ol>' + headings.map(heading =>
+    `<li style="margin-left:${(heading.level - minLevel) * 1.2}em"><a href="#${escapeHtml(encodeURIComponent(heading.id))}">${escapeHtml(heading.text)}</a></li>`
+  ).join('') + '</ol>';
+  div.querySelectorAll('nav[data-m2a-toc]').forEach(nav => {
+    nav.innerHTML = tocHtml;
+    nav.removeAttribute('data-m2a-toc');
   });
   return div.innerHTML;
 }
